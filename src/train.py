@@ -113,7 +113,8 @@ def main():
     # a gradient scaler, because fp16 gradients underflow to zero without one.
     amp_dtype = None
     if args.amp and torch.cuda.is_available():
-        amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        native_bf16 = torch.cuda.get_device_capability()[0] >= 8
+        amp_dtype = torch.bfloat16 if native_bf16 else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16))
     if rank == 0:
         print(f"device={device}  amp={amp_dtype}  scaler={'on' if scaler.is_enabled() else 'off'}", flush=True)

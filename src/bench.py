@@ -51,7 +51,8 @@ def time_training(ds, batch, hidden, layers, steps, warmup, amp, device, workers
 
     amp_dtype = None
     if amp and torch.cuda.is_available():
-        amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        native_bf16 = torch.cuda.get_device_capability()[0] >= 8
+        amp_dtype = torch.bfloat16 if native_bf16 else torch.float16
 
     done, t0, counted = 0, None, 0
     it = iter(loader)
