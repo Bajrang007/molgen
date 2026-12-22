@@ -85,7 +85,7 @@ def main():
         out = {}
         g = torch.Generator(device="cpu").manual_seed(1234)
         m = mask.unsqueeze(-1).float()
-        for probe_t in (200, 500, 800):
+        for probe_t in (50, 150, 300):
             eps_x = center(torch.randn(x.shape, generator=g).to(device), mask)
             eps_h = torch.randn(h.shape, generator=g).to(device) * mask.unsqueeze(-1)
             tt = torch.full((x.shape[0],), probe_t, dtype=torch.long, device=device)
@@ -117,19 +117,21 @@ def main():
         if step % max(args.steps // 8, 1) == 0:
             pr = fixed_probe()
             print(f"  step {step:>5}  loss(mean100) {sum(recent)/len(recent):.4f}"
-                  f"   molecule RMSD/A  t=200 {pr[200]:.2f}  t=500 {pr[500]:.2f}"
-                  f"  t=800 {pr[800]:.2f}")
+                  f"   molecule RMSD/A  t=50 {pr[50]:.2f}  t=150 {pr[150]:.2f}"
+                  f"  t=300 {pr[300]:.2f}")
 
     end_probe = fixed_probe()
     final_mean = sum(recent) / len(recent)
     first_mean = first_mean or final_mean
     drop = first_mean / max(final_mean, 1e-9)
-    probe_drop = start_probe[500] / max(end_probe[500], 1e-9)
+    probe_drop = start_probe[150] / max(end_probe[150], 1e-9)
 
     print(f"\nMean loss {first_mean:.4f} -> {final_mean:.4f}  ({drop:.1f}x)")
-    print(f"Molecule RMSD at t=500: {start_probe[500]:.2f} A -> {end_probe[500]:.2f} A"
+    print(f"Molecule RMSD at t=150: {start_probe[150]:.2f} A -> {end_probe[150]:.2f} A"
           f"  ({probe_drop:.1f}x)")
-    print("  Under ~0.5 A means the model recovers the training molecules from noise.")
+    print("  Probes use LOW timesteps on purpose: at high noise the best possible")
+    print("  one-step prediction is an average over many molecules, so it can never")
+    print("  reach zero and tells you nothing about memorisation.")
 
     hist = np.zeros(ds.max_atoms + 1)
     for it in items:
@@ -139,19 +141,36 @@ def main():
     coords, types, smask = sample(model, diffusion, 10, hist, ds.n_types,
                                   device=device, steps=250, seed=args.seed)
 
+    train_smiles = set()
+    for i in range(len(items)):
+        keep = mask[i].cpu().numpy()
+        syms = [symbols[t] for t in h[i].argmax(-1).cpu().numpy()[keep]]
+        mol, _ = build_mol(syms, x[i].cpu().numpy()[keep] * COORD_SCALE,
+                           (not args.heavy_only))
+        if mol is not None:
+            smi = to_smiles(mol)
+            if smi:
+                train_smiles.add(smi)
+
     print("\nGenerated from the overfitted model:")
-    n_valid = 0
+    n_valid, n_match = 0, 0
     for i in range(coords.shape[0]):
         keep = smask[i]
         syms = [symbols[t] for t in types[i][keep]]
         mol, _ = build_mol(syms, coords[i][keep], (not args.heavy_only))
         smi = to_smiles(mol) if mol else None
         n_valid += smi is not None
-        print(f"  {i}: {smi or '(invalid)'}")
+        hit = smi in train_smiles
+        n_match += hit
+        print(f"  {i}: {smi or '(invalid)'}{'   <- in training set' if hit else ''}")
 
-    print(f"\n{n_valid}/10 generated molecules are valid.")
+    match_frac = n_match / max(coords.shape[0], 1)
+    print(f"\n{n_valid}/10 valid, {n_match}/10 match a training molecule "
+          f"({match_frac:.0%}).")
+    print("  Matching the training set IS the memorisation signal - that is what")
+    print("  overfitting ten molecules is supposed to produce.")
     print("\nVERDICT")
-    memorised = end_probe[500] < 0.5
+    memorised = match_frac >= 0.3 or end_probe[150] < 0.4
     if memorised and n_valid >= 5:
         print("  Low-t probe collapsed and samples parse.")
         print("  Implementation looks correct -> go to step 5.")
@@ -159,14 +178,17 @@ def main():
         print("  Low-t probe collapsed but samples do not parse.")
         print("  The model CAN denoise, so training is fine. The bug is in the")
         print("  REVERSE PROCESS: src/sample.py, the variance terms, the step order.")
-    elif probe_drop > 3:
-        print("  Probe is falling but has not collapsed yet: UNDERTRAINED, not broken.")
+    elif end_probe[50] < 0.4 or probe_drop > 1.5:
+        print("  Partial signal: the low-noise probe is working but few samples")
+        print("  match the training set yet. UNDERTRAINED, not broken.")
         print(f"  Run again with more steps (--steps {args.steps * 4}).")
-        print("  On CPU this is slow; this script is meant for a GPU.")
     else:
-        print("  Probe barely moved. The model cannot fit ten molecules.")
+        print("  No memorisation signal: low-t probe high AND no training matches.")
         print("  Look ONLY at src/diffusion.py, src/egnn.py and the loss.")
         print("  The sampler is innocent -- it was never reached.")
+
+    print(f"\n  signals: t=50 probe {end_probe[50]:.2f} A | "
+          f"t=150 probe {end_probe[150]:.2f} A | training matches {match_frac:.0%}")
 
 
 if __name__ == "__main__":
