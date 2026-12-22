@@ -86,6 +86,8 @@ def main():
     p.add_argument("--eval-n", type=int, default=200)
     p.add_argument("--eval-steps", type=int, default=250)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--resume", default=None,
+                   help="path to ckpt.pt to continue from; step count carries over")
     args = p.parse_args()
 
     rank, world, distributed = setup_distributed()
@@ -143,7 +145,17 @@ def main():
                                   "mean_fragments", "mean_atoms",
                                   "sample_s", "wall_s"])
 
-    step, epoch, t_start, seen = 0, 0, time.time(), 0
+    start_step = 0
+    if args.resume:
+        blob = torch.load(args.resume, map_location=device, weights_only=False)
+        model.load_state_dict(blob["model"])
+        ema.shadow.load_state_dict(blob["ema"])
+        opt.load_state_dict(blob["opt"])
+        start_step = int(blob.get("step", 0))
+        if rank == 0:
+            print(f"resumed from {args.resume} at step {start_step}", flush=True)
+
+    step, epoch, t_start, seen = start_step, 0, time.time(), 0
     warm_done = None
     net.train()
 
@@ -168,7 +180,7 @@ def main():
             scaler.unscale_(opt)
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
 
-            lr = args.lr * min(1.0, (step + 1) / max(args.warmup, 1))
+            lr = args.lr * min(1.0, (step - start_step + 1) / max(args.warmup, 1))
             for g in opt.param_groups:
                 g["lr"] = lr
             scaler.step(opt)
@@ -177,7 +189,7 @@ def main():
 
             step += 1
             seen += x.shape[0] * world
-            if step == 50:                  # discard warm-up before timing
+            if step == start_step + 50:                  # discard warm-up before timing
                 warm_done, seen = time.time(), 0
 
             if rank == 0 and step % args.log_every == 0:
