@@ -138,8 +138,9 @@ def main():
         eval_log = open(os.path.join(args.out, "eval_log.csv"), "a", newline="")
         eval_writer = csv.writer(eval_log)
         if eval_log.tell() == 0:
-            eval_writer.writerow(["step", "validity", "mol_stability",
-                                  "atom_stability", "uniqueness", "mean_atoms",
+            eval_writer.writerow(["step", "validity", "validity_connected",
+                                  "mol_stability", "atom_stability", "uniqueness",
+                                  "mean_fragments", "mean_atoms",
                                   "sample_s", "wall_s"])
 
     step, epoch, t_start, seen = 0, 0, time.time(), 0
@@ -199,13 +200,17 @@ def main():
                                with_hydrogens=(not args.heavy_only), seed=step)
                 took = time.time() - t_eval
                 eval_writer.writerow([step, f"{res.validity:.4f}",
+                                      f"{res.validity_connected:.4f}",
                                       f"{res.mol_stability:.4f}",
                                       f"{res.atom_stability:.4f}",
                                       f"{res.uniqueness:.4f}",
+                                      f"{res.mean_fragments:.2f}",
                                       f"{res.mean_atoms:.2f}", f"{took:.1f}",
                                       f"{time.time() - t_start:.1f}"])
                 eval_log.flush()
-                print(f"  [eval @ {step}] validity {res.validity:.1%}  "
+                print(f"  [eval @ {step}] valid {res.validity:.1%}  "
+                      f"CONNECTED {res.validity_connected:.1%}  "
+                      f"frags {res.mean_fragments:.1f}  "
                       f"stable {res.mol_stability:.1%}  "
                       f"unique {res.uniqueness:.1%}  ({took:.0f}s)", flush=True)
                 net.train()

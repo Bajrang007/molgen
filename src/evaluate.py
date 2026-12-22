@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from .chem import build_mol, to_smiles
+from .chem import build_mol, n_fragments, to_smiles
 from .data import type_list
 
 
@@ -28,6 +28,8 @@ from .data import type_list
 class EvalResult:
     n_samples: int
     validity: float
+    validity_connected: float
+    mean_fragments: float
     atom_stability: float
     mol_stability: float
     uniqueness: float
@@ -55,6 +57,7 @@ def evaluate(coords, types, mask, with_hydrogens=True, training_smiles=None, see
     n = coords.shape[0]
 
     valid_smiles, n_stable_mols, atoms_total, atoms_ok, sizes = [], 0, 0, 0, []
+    n_connected, frag_counts = 0, []
 
     for i in range(n):
         keep = mask[i]
@@ -71,11 +74,18 @@ def evaluate(coords, types, mask, with_hydrogens=True, training_smiles=None, see
             atoms_ok += len(syms)
 
         if mol is not None:
+            nf = n_fragments(mol)
+            frag_counts.append(nf)
             smi = to_smiles(mol)
             if smi:
                 valid_smiles.append(smi)
+                if nf == 1:
+                    n_connected += 1
+        else:
+            frag_counts.append(0)
 
     validity = len(valid_smiles) / max(n, 1)
+    validity_connected = n_connected / max(n, 1)
     unique = set(valid_smiles)
     uniqueness = len(unique) / max(len(valid_smiles), 1)
 
@@ -88,6 +98,8 @@ def evaluate(coords, types, mask, with_hydrogens=True, training_smiles=None, see
     return EvalResult(
         n_samples=n,
         validity=validity,
+        validity_connected=validity_connected,
+        mean_fragments=float(np.mean(frag_counts)) if frag_counts else 0.0,
         atom_stability=atoms_ok / max(atoms_total, 1),
         mol_stability=n_stable_mols / max(n, 1),
         uniqueness=uniqueness,
@@ -119,7 +131,8 @@ def summarise(results: list[EvalResult]) -> dict:
         return {"mean": float(np.mean(vals)), "std": float(np.std(vals))}
 
     return {k: ms(k) for k in
-            ["validity", "atom_stability", "mol_stability", "uniqueness", "novelty"]}
+            ["validity", "validity_connected", "atom_stability",
+             "mol_stability", "uniqueness", "novelty"]}
 
 
 if __name__ == "__main__":

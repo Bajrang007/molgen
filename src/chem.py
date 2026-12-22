@@ -141,6 +141,14 @@ def build_mol(symbols: list[str], coords: np.ndarray,
         return None, stable
 
 
+def n_fragments(mol: Chem.Mol) -> int:
+    """How many disconnected pieces. 1 means a single real molecule."""
+    try:
+        return len(Chem.GetMolFrags(mol))
+    except Exception:
+        return 0
+
+
 def largest_fragment(mol: Chem.Mol) -> Chem.Mol:
     frags = Chem.GetMolFrags(mol, asMols=True, sanitizeFrags=False)
     return max(frags, key=lambda m: m.GetNumAtoms()) if len(frags) > 1 else mol
