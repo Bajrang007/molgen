@@ -119,6 +119,8 @@ def main():
     ap.add_argument("--data", required=True)
     ap.add_argument("--n-train", type=int, default=1000)
     ap.add_argument("--heavy-only", action="store_true")
+    ap.add_argument("--figure", default=None,
+                    help="write a three-panel PNG summarising the comparison")
     args = ap.parse_args()
 
     gen = [m for m in Chem.SDMolSupplier(args.sdf, removeHs=False) if m is not None]
@@ -160,7 +162,111 @@ def main():
         ta = (pt["ang"] < 75).mean()
         print(f"  angles below 75 deg: generated {100 * ga:.1f}% vs "
               f"training {100 * ta:.1f}%  ({ga / max(ta, 1e-6):.1f}x)")
-        print("  ^ this is the real defect: bond lengths right, bond ANGLES wrong")
+        if ga / max(ta, 1e-6) > 1.3:
+            print("  ^ angular defect: bond lengths right, bond ANGLES wrong")
+        else:
+            print("  ^ no angular excess in this sample")
+
+    if args.figure:
+        figure(pg, pt, args.figure)
+
+
+GEN_C, TRAIN_C = "#257de0", "#f47230"      # validated categorical slots 1 and 2
+INK, INK2, GRID = "#191919", "#666666", "#e4e4e4"
+
+
+def figure(pg: dict, pt: dict, path: str) -> None:
+    """Three panels, left to right: the control, the defect, the cause."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(1, 3, figsize=(13.5, 4.2))
+    for a in ax:
+        a.set_facecolor("white")
+        a.grid(axis="y", color=GRID, lw=0.8, zorder=0)
+        a.set_axisbelow(True)
+        for side in ("top", "right"):
+            a.spines[side].set_visible(False)
+        for side in ("left", "bottom"):
+            a.spines[side].set_color(GRID)
+        a.tick_params(colors=INK2, labelsize=9, length=0)
+
+    # --- A: bond lengths, the control that makes the rest credible -----------
+    bins = np.linspace(1.0, 1.75, 60)
+    for p, c, lab in ((pt, TRAIN_C, "QM9 training"), (pg, GEN_C, "Generated")):
+        ax[0].hist(p["nn"], bins=bins, density=True, histtype="step",
+                   lw=2, color=c, label=lab, zorder=3)
+    d = np.median(pg["nn"]) - np.median(pt["nn"])
+    t0 = "Bond lengths: matched" if abs(d) < 0.03 else \
+         f"Bond lengths: shifted {d:+.2f} \u00c5"
+    ax[0].set_title(t0, color=INK, fontsize=11,
+                    fontweight="bold", loc="left", pad=10)
+    ax[0].set_xlabel("nearest-neighbour distance (\u00c5)", color=INK2, fontsize=9)
+    ax[0].set_ylabel("density", color=INK2, fontsize=9)
+    ax[0].legend(frameon=False, fontsize=9, labelcolor=INK)
+    shift = np.median(pg["nn"]) - np.median(pt["nn"])
+    ax[0].annotate(f"median shift {shift:+.3f} \u00c5", xy=(0.97, 0.62),
+                   xycoords="axes fraction", ha="right", color=INK2, fontsize=9)
+
+    # --- B: ring sizes, the defect isolated ----------------------------------
+    sizes = [3, 4, 5, 6, 7]
+    gv = [100 * pg["rings"].get(k, 0) / max(pg["n"], 1) for k in sizes]
+    tv = [100 * pt["rings"].get(k, 0) / max(pt["n"], 1) for k in sizes]
+    x = np.arange(len(sizes))
+    w = 0.38
+    ax[1].bar(x - w / 2 - 0.01, tv, w, color=TRAIN_C, zorder=3)
+    ax[1].bar(x + w / 2 + 0.01, gv, w, color=GEN_C, zorder=3)
+    pad = 0.025 * max(max(gv), max(tv), 1)               # scales with the axis
+    for xi, (t, g) in enumerate(zip(tv, gv)):            # direct labels = relief
+        ax[1].text(xi - w / 2 - 0.01, t + pad, f"{t:.0f}", ha="center",
+                   color=INK2, fontsize=8.5)
+        ax[1].text(xi + w / 2 + 0.01, g + pad, f"{g:.0f}", ha="center",
+                   color=INK, fontsize=8.5,
+                   fontweight="bold" if xi == 0 else "normal")
+    ax[1].set_xticks(x, [f"{k}" for k in sizes])
+    r = [g / t if t > 0 else float("nan") for g, t in zip(gv, tv)]
+    rest = [v for v in r[1:] if v == v]
+    if r[0] == r[0] and r[0] > 1.5 and (not rest or max(rest) < 1.5):
+        t1 = "Rings: only 3-rings over-produced"
+    elif rest and max(rest + [r[0] if r[0] == r[0] else 0]) > 1.5:
+        t1 = "Rings: several sizes over-produced"
+    else:
+        t1 = "Rings: distribution matched"
+    ax[1].set_title(t1, color=INK, fontsize=11,
+                    fontweight="bold", loc="left", pad=10)
+    ax[1].set_xlabel("ring size", color=INK2, fontsize=9)
+    ax[1].set_ylabel("rings per 100 molecules", color=INK2, fontsize=9)
+    ax[1].set_ylim(0, max(max(gv), max(tv)) * 1.22)
+    if tv[0] > 0:
+        ax[1].annotate(f"3-rings {gv[0] / tv[0]:.1f}\u00d7", xy=(0.97, 0.90),
+                       xycoords="axes fraction", ha="right", color=INK,
+                       fontsize=12, fontweight="bold")
+
+    # --- C: bond angles, the mechanism ---------------------------------------
+    bins = np.linspace(40, 180, 71)
+    ax[2].axvspan(40, 75, color=GRID, alpha=0.55, zorder=1, lw=0)
+    for p, c in ((pt, TRAIN_C), (pg, GEN_C)):
+        ax[2].hist(p["ang"], bins=bins, density=True, histtype="step",
+                   lw=2, color=c, zorder=3)
+    ax[2].axvline(109.5, color=INK2, lw=1, ls=(0, (4, 3)), zorder=2)
+    ax[2].annotate("sp\u00b3 109.5\u00b0", xy=(111, 0.96), xycoords=("data", "axes fraction"),
+                   color=INK2, fontsize=8.5)
+    gl = 100 * (pg["ang"] < 75).mean() if len(pg["ang"]) else float("nan")
+    tl = 100 * (pt["ang"] < 75).mean() if len(pt["ang"]) else float("nan")
+    ax[2].annotate(f"<75\u00b0\n{gl:.0f}% vs {tl:.0f}%", xy=(57, 0.70),
+                   xycoords=("data", "axes fraction"), ha="center",
+                   color=INK, fontsize=9, fontweight="bold")
+    t2 = "Bond angles: the defect" if (gl == gl and tl > 0 and gl / tl > 1.3) \
+         else "Bond angles: matched"
+    ax[2].set_title(t2, color=INK, fontsize=11,
+                    fontweight="bold", loc="left", pad=10)
+    ax[2].set_xlabel("bond angle (degrees)", color=INK2, fontsize=9)
+    ax[2].set_ylabel("density", color=INK2, fontsize=9)
+
+    fig.tight_layout()
+    fig.savefig(path, dpi=200, facecolor="white")
+    print(f"wrote {path}")
 
 
 if __name__ == "__main__":
