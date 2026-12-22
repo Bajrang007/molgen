@@ -81,8 +81,7 @@ def evaluate(coords, types, mask, with_hydrogens=True, training_smiles=None, see
                 valid_smiles.append(smi)
                 if nf == 1:
                     n_connected += 1
-        else:
-            frag_counts.append(0)
+
 
     validity = len(valid_smiles) / max(n, 1)
     validity_connected = n_connected / max(n, 1)
