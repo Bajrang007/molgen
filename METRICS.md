@@ -32,3 +32,12 @@ Novelty:   canonical SMILES not present in the training split.
 Every number carries: hardware, git commit, config hash, seed, sample count.
 Timings discard the first 50 steps and are repeated 3 times; report the spread.
 Numbers from laptop/Kaggle/cluster are never mixed in one plot.
+
+## Phase 0 finding: where parameterisation runs
+Tested 2026-12-22 on Kaggle: openmm 8.6.1 and openff-toolkit 0.19.1 install via pip,
+but assign_partial_charges("am1bcc") fails - no AmberTools or OpenEye backend available.
+Gasteiger works but is not accurate enough for binding scores.
+
+Decision: AM1-BCC parameterisation runs on the laptop in a conda env with AmberTools.
+Parameters ship to Kaggle inside the state dataset. Kaggle GPU time is spent only on
+simulation. Building that conda env is a Phase 4 task, not needed before then.
