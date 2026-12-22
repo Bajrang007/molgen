@@ -28,6 +28,8 @@ from torch.utils.data import DataLoader, DistributedSampler
 from .data import MoleculeDataset
 from .diffusion import Diffusion
 from .egnn import EGNNDiffusion
+from .evaluate import evaluate
+from .sample import sample
 
 
 class EMA:
@@ -79,6 +81,10 @@ def main():
                help="drop hydrogens: faster, but bond-order perception becomes\n                     unreliable and validity is not comparable to published numbers")
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--ckpt-every", type=int, default=2000)
+    p.add_argument("--eval-every", type=int, default=0,
+                   help="sample and score this often; 0 disables")
+    p.add_argument("--eval-n", type=int, default=200)
+    p.add_argument("--eval-steps", type=int, default=250)
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
@@ -127,6 +133,15 @@ def main():
             writer.writerow(["step", "loss", "loss_x", "loss_h", "lr", "grad_norm",
                              "mol_per_s", "world", "mode", "wall_s"])
 
+    if rank == 0 and args.eval_every:
+        hist = dataset.atom_count_histogram()
+        eval_log = open(os.path.join(args.out, "eval_log.csv"), "a", newline="")
+        eval_writer = csv.writer(eval_log)
+        if eval_log.tell() == 0:
+            eval_writer.writerow(["step", "validity", "mol_stability",
+                                  "atom_stability", "uniqueness", "mean_atoms",
+                                  "sample_s", "wall_s"])
+
     step, epoch, t_start, seen = 0, 0, time.time(), 0
     warm_done = None
     net.train()
@@ -173,6 +188,27 @@ def main():
                 log.flush()
                 print(f"step {step:>6}  loss {loss.item():.4f}  "
                       f"{seen / max(elapsed, 1e-9):7.1f} mol/s", flush=True)
+
+            if rank == 0 and args.eval_every and step % args.eval_every == 0:
+                # Sample from the EMA weights - that is what you would ship.
+                t_eval = time.time()
+                coords, types, smask = sample(
+                    ema.shadow, diffusion, args.eval_n, hist, dataset.n_types,
+                    device=device, steps=args.eval_steps, seed=step)
+                res = evaluate(coords, types, smask,
+                               with_hydrogens=(not args.heavy_only), seed=step)
+                took = time.time() - t_eval
+                eval_writer.writerow([step, f"{res.validity:.4f}",
+                                      f"{res.mol_stability:.4f}",
+                                      f"{res.atom_stability:.4f}",
+                                      f"{res.uniqueness:.4f}",
+                                      f"{res.mean_atoms:.2f}", f"{took:.1f}",
+                                      f"{time.time() - t_start:.1f}"])
+                eval_log.flush()
+                print(f"  [eval @ {step}] validity {res.validity:.1%}  "
+                      f"stable {res.mol_stability:.1%}  "
+                      f"unique {res.uniqueness:.1%}  ({took:.0f}s)", flush=True)
+                net.train()
 
             if rank == 0 and step % args.ckpt_every == 0:
                 torch.save({"model": model.state_dict(), "ema": ema.shadow.state_dict(),
