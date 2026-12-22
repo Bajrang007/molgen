@@ -19,3 +19,11 @@ Connectivity plateaus near 85%; stability does NOT plateau and is still rising
 linearly at 200k. The model learns plausible geometry before correct valence.
 Training stopped at 200k for compute budget, not convergence - stated as such.
 Uniqueness 99.8% throughout: no mode collapse.
+
+## Sampling cost (GTX 1650, 250 denoising steps, batch 256)
+1000 samples in 103 s | 903 valid (90.3%)
+103 GPU-s per 1000 generated | 114 GPU-s per 1000 VALID
+
+This is the planning number for every downstream budget. T4 is roughly 2x faster,
+so expect ~55 GPU-s per 1000 valid there. Generating 2000 molecules for one
+closed-loop epoch therefore costs ~2 GPU-minutes - negligible next to MD.
