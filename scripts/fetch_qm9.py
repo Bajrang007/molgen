@@ -29,6 +29,9 @@ Z_TO_ALL = {1: 0, 6: 1, 7: 2, 8: 3, 9: 4}
 
 
 def from_pyg(root: str, with_hydrogens: bool, limit: int | None):
+    import torch
+    if not hasattr(torch.jit, "script"):     # PyG 2.8 calls a torch API removed in 2.16
+        torch.jit.script = lambda f, *a, **k: f
     from torch_geometric.datasets import QM9
 
     ds = QM9(root=root)
