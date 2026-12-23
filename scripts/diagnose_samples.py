@@ -285,7 +285,8 @@ def figure(pg: dict, pt: dict, path: str) -> None:
     shift = np.median(pg["nn"]) - np.median(pt["nn"])
     ax[0].annotate(f"median shift {shift:+.3f} \u00c5\nW1 {wd:.3f} \u00c5",
                    xy=(0.97, 0.58), xycoords="axes fraction", ha="right",
-                   color=INK2, fontsize=9)
+                   color=INK2, fontsize=9,
+                   bbox=dict(fc="white", ec="none", alpha=0.85, pad=2))
 
     # --- B: ring sizes, the defect isolated ----------------------------------
     sizes = [3, 4, 5, 6, 7]

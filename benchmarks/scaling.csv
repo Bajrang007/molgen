@@ -1,0 +1,5 @@
+mode,gpus,mol_per_s,wall_s,final_loss,run
+strong,1,2256.3,172.0,0.5885,strong1
+strong,2,3922.1,98.3,0.6393,strong2
+weak,1,2078.9,92.9,0.6532,weak1
+weak,2,3953.5,97.6,0.6393,weak2
