@@ -48,3 +48,49 @@ First version of this script took the FIRST n training molecules; QM9 is
 roughly size-ordered, so the reference was biased small (6.0 vs 8.6 heavy
 atoms) and inflated every ring ratio. Fixed by random sampling. The original
 hypothesis (atoms packed too close) was REFUTED by the distance data.
+
+## Mode sharpness (added after the figure revealed blurring)
+
+Canonical-window occupancy, fraction of all bond angles:
+
+| window | generated | training | ratio |
+|---|---|---|---|
+| 60 deg 3-ring | 18.4% | 10.9% | 1.69 |
+| 90 deg 4-ring | 8.2% | 10.8% | 0.76 |
+| 109.5 deg sp3 | 22.7% | 30.8% | 0.74 |
+| 120 deg sp2 | 19.6% | 26.3% | 0.75 |
+| 180 deg sp | 0.4% | 2.4% | 0.18 |
+| ANY window | 69.4% | 81.2% | 0.85 |
+
+Every window except the triangle is UNDER-occupied, and the three
+non-triangle ring/hybridisation windows are depleted by almost the same
+factor (0.74-0.76). That is what uniform smoothing looks like. 12 points
+of angular mass sit BETWEEN the modes instead of in them.
+
+Linear geometry (180 deg sp) at 0.18 is the single worst failure:
+alkynes and nitriles are nearly absent from the output.
+
+## Distribution distance vs measured noise floor
+
+| | value | noise floor | x floor |
+|---|---|---|---|
+| W1 bond lengths | 0.0200 A | 0.0023 A | 8.7 |
+| W1 bond angles | 8.56 deg | 0.36 deg | 23.9 |
+
+Noise floor = W1 between two random halves of the training set.
+The floor's halves are ~949 each while the real comparison is 903 vs 1898,
+so the comparison carries LESS sampling noise than the floor: both ratios
+are conservative lower bounds.
+
+## Correction to the section above
+An earlier version of this file reported bond lengths as "matched" on the
+strength of a +0.014 A median shift. That was wrong. The median matches;
+the DISTRIBUTION does not. Training bond lengths are sharply multimodal
+(quantised by bond order) and the generated ones are smoothed across those
+modes. A median comparison cannot see this; W1 against a measured floor can.
+
+## Revised interpretation
+The model has learned the LOCATION of every geometric distribution but not
+its SHARPNESS. Excess mass piles into the mode easiest to hit by accident,
+the triangle, which is why 3-rings are over-produced. The 3-ring excess is
+a symptom of the blur, not an independent defect.

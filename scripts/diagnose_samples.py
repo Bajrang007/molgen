@@ -39,6 +39,41 @@ def nn_distances(mol: Chem.Mol) -> list[float]:
     return d.min(axis=1).tolist()
 
 
+# Canonical geometry. Angular mass should concentrate here; a model that has
+# learned mode LOCATION but not mode SHARPNESS spreads mass between them.
+ANGLE_MODES = [(60.0, 3.0, "60 3-ring"), (90.0, 5.0, "90 4-ring"),
+               (109.5, 5.0, "109.5 sp3"), (120.0, 5.0, "120 sp2"),
+               (180.0, 3.0, "180 sp")]
+
+
+def w1(a: np.ndarray, b: np.ndarray) -> float:
+    """Exact 1-D Wasserstein distance. Verified against scipy.
+
+    Catches what a median comparison cannot: two distributions can share a
+    median to 0.01 and still differ in shape, which is exactly the
+    sharp-vs-blurred difference this script exists to measure.
+    """
+    if not len(a) or not len(b):
+        return float("nan")
+    a, b = np.sort(np.asarray(a, float)), np.sort(np.asarray(b, float))
+    allv = np.sort(np.concatenate([a, b]))
+    ca = np.searchsorted(a, allv, side="right") / a.size
+    cb = np.searchsorted(b, allv, side="right") / b.size
+    return float(np.sum(np.abs(ca[:-1] - cb[:-1]) * np.diff(allv)))
+
+
+def mode_occupancy(ang: np.ndarray) -> tuple[dict, float]:
+    """Fraction of angles inside each canonical window, and inside any."""
+    if not len(ang):
+        return {}, float("nan")
+    per, inside = {}, np.zeros(len(ang), dtype=bool)
+    for c, halfw, lab in ANGLE_MODES:
+        m = np.abs(ang - c) <= halfw
+        per[lab] = float(m.mean())
+        inside |= m
+    return per, float(inside.mean())
+
+
 def bond_angles(mol: Chem.Mol) -> list[float]:
     """Every neighbour-atom-neighbour angle, heavy atoms only, in degrees.
 
@@ -79,9 +114,19 @@ def profile(mols) -> dict:
             nn += nn_distances(mol)
             ang += bond_angles(mol)
         sizes.append(sum(1 for a in mol.GetAtoms() if a.GetSymbol() != "H"))
-    return {"n": len(sizes), "rings": rings, "charges": charges,
-            "nn": np.array(nn), "sizes": np.array(sizes),
-            "ang": np.array(ang)}
+    out = {"n": len(sizes), "rings": rings, "charges": charges,
+           "nn": np.array(nn), "sizes": np.array(sizes),
+           "ang": np.array(ang)}
+    rng = np.random.default_rng(1)
+    for key, name in (("nn", "w1_floor_nn"), ("ang", "w1_floor_ang")):
+        v = out[key]
+        if len(v) < 4:
+            out[name] = float("nan")
+            continue
+        idx = rng.permutation(len(v))
+        half = len(v) // 2
+        out[name] = w1(v[idx[:half]], v[idx[half:2 * half]])
+    return out
 
 
 def show(name: str, p: dict, per_mol: bool = True) -> None:
@@ -148,6 +193,28 @@ def main():
     show("GENERATED", pg)
     show("TRAINING", pt)
 
+    print("\nMODE SHARPNESS  (has the model learned mode LOCATION or also SHARPNESS?)")
+    og, sg = mode_occupancy(pg["ang"])
+    ot, st = mode_occupancy(pt["ang"])
+    if og and ot:
+        print(f"  {'window':<14}{'generated':>11}{'training':>11}{'ratio':>9}")
+        for _, _, lab in ANGLE_MODES:
+            g, t = og[lab], ot[lab]
+            print(f"  {lab:<14}{100 * g:>10.1f}%{100 * t:>10.1f}%"
+                  f"{g / t if t > 0 else float('nan'):>9.2f}")
+        print(f"  {'ANY window':<14}{100 * sg:>10.1f}%{100 * st:>10.1f}%"
+              f"{sg / st if st > 0 else float('nan'):>9.2f}")
+    wd = w1(pg["nn"], pt["nn"])
+    wa = w1(pg["ang"], pt["ang"])
+    bd, ba = pt["w1_floor_nn"], pt["w1_floor_ang"]
+    print(f"  {'':<26}{'value':>9}{'noise floor':>13}{'x floor':>9}")
+    print(f"  {'W1 bond lengths (A)':<26}{wd:>9.4f}{bd:>13.4f}"
+          f"{wd / bd if bd > 0 else float('nan'):>9.1f}")
+    print(f"  {'W1 bond angles (deg)':<26}{wa:>9.2f}{ba:>13.2f}"
+          f"{wa / ba if ba > 0 else float('nan'):>9.1f}")
+    print("  noise floor = W1 between two random halves of the training set;")
+    print("  a difference only counts if it clears its floor by a good margin.")
+
     print("\nVERDICT")
     g3 = pg["rings"].get(3, 0) / max(pg["n"], 1)
     t3 = pt["rings"].get(3, 0) / max(pt["n"], 1)
@@ -155,8 +222,13 @@ def main():
           f"  ({g3 / max(t3, 1e-6):.1f}x)")
     if len(pg["nn"]) and len(pt["nn"]):
         shift = np.median(pg["nn"]) - np.median(pt["nn"])
-        print(f"  median nearest-neighbour shift: {shift:+.3f} A "
-              f"(near zero = bond LENGTHS are learned)")
+        print(f"  median nearest-neighbour shift: {shift:+.3f} A")
+        ratio = wd / bd if bd > 0 else float("nan")
+        if abs(shift) < 0.03 and ratio > 3:
+            print(f"  ^ CAUTION: median matches but W1 is {ratio:.1f}x the noise "
+                  "floor - bond-length modes are BLURRED, not matched")
+        elif abs(shift) < 0.03:
+            print("  ^ bond lengths matched in both location and shape")
     if len(pg["ang"]) and len(pt["ang"]):
         ga = (pg["ang"] < 75).mean()
         ta = (pt["ang"] < 75).mean()
@@ -198,16 +270,22 @@ def figure(pg: dict, pt: dict, path: str) -> None:
         ax[0].hist(p["nn"], bins=bins, density=True, histtype="step",
                    lw=2, color=c, label=lab, zorder=3)
     d = np.median(pg["nn"]) - np.median(pt["nn"])
-    t0 = "Bond lengths: matched" if abs(d) < 0.03 else \
-         f"Bond lengths: shifted {d:+.2f} \u00c5"
+    wd = w1(pg["nn"], pt["nn"])
+    if abs(d) >= 0.03:
+        t0 = f"Bond lengths: shifted {d:+.2f} \u00c5"
+    elif pt["w1_floor_nn"] > 0 and wd / pt["w1_floor_nn"] > 3:
+        t0 = "Bond lengths: location matched, modes blurred"
+    else:
+        t0 = "Bond lengths: matched"
     ax[0].set_title(t0, color=INK, fontsize=11,
                     fontweight="bold", loc="left", pad=10)
     ax[0].set_xlabel("nearest-neighbour distance (\u00c5)", color=INK2, fontsize=9)
     ax[0].set_ylabel("density", color=INK2, fontsize=9)
     ax[0].legend(frameon=False, fontsize=9, labelcolor=INK)
     shift = np.median(pg["nn"]) - np.median(pt["nn"])
-    ax[0].annotate(f"median shift {shift:+.3f} \u00c5", xy=(0.97, 0.62),
-                   xycoords="axes fraction", ha="right", color=INK2, fontsize=9)
+    ax[0].annotate(f"median shift {shift:+.3f} \u00c5\nW1 {wd:.3f} \u00c5",
+                   xy=(0.97, 0.58), xycoords="axes fraction", ha="right",
+                   color=INK2, fontsize=9)
 
     # --- B: ring sizes, the defect isolated ----------------------------------
     sizes = [3, 4, 5, 6, 7]
@@ -257,12 +335,22 @@ def figure(pg: dict, pt: dict, path: str) -> None:
     ax[2].annotate(f"<75\u00b0\n{gl:.0f}% vs {tl:.0f}%", xy=(57, 0.70),
                    xycoords=("data", "axes fraction"), ha="center",
                    color=INK, fontsize=9, fontweight="bold")
-    t2 = "Bond angles: the defect" if (gl == gl and tl > 0 and gl / tl > 1.3) \
-         else "Bond angles: matched"
+    _, sg_ = mode_occupancy(pg["ang"])
+    _, st_ = mode_occupancy(pt["ang"])
+    if gl == gl and tl > 0 and gl / tl > 1.3:
+        t2 = "Bond angles: the defect"
+    elif sg_ == sg_ and st_ > 0 and sg_ / st_ < 0.9:
+        t2 = "Bond angles: modes blurred"
+    else:
+        t2 = "Bond angles: matched"
     ax[2].set_title(t2, color=INK, fontsize=11,
                     fontweight="bold", loc="left", pad=10)
     ax[2].set_xlabel("bond angle (degrees)", color=INK2, fontsize=9)
     ax[2].set_ylabel("density", color=INK2, fontsize=9)
+    if sg_ == sg_ and st_ == st_:
+        ax[2].annotate(f"in canonical windows\n{100 * sg_:.0f}% vs {100 * st_:.0f}%",
+                       xy=(0.97, 0.80), xycoords="axes fraction", ha="right",
+                       color=INK2, fontsize=9)
 
     fig.tight_layout()
     fig.savefig(path, dpi=200, facecolor="white")
